@@ -5,6 +5,7 @@ from starlette.background import BackgroundTask
 from datetime import datetime, timezone, timedelta
 from collections import defaultdict
 import yt_dlp
+import imageio_ffmpeg
 import tempfile
 import os
 import glob
@@ -25,7 +26,6 @@ OPCOES = {'format': 'best', 'quiet': True, 'noplaylist': True}
 QUALIDADES = {480, 720, 1080}
 STATS_KEY = os.environ.get("STATS_KEY", "")
 
-# ---------- Estatísticas (em memória, sem dados pessoais) ----------
 _lock = threading.Lock()
 _inicio = datetime.now(timezone.utc)
 
@@ -39,7 +39,6 @@ _stats = defaultdict(_novo_dia)
 
 
 def hoje():
-    # Hora de Moçambique (UTC+2)
     return datetime.now(timezone(timedelta(hours=2))).strftime("%Y-%m-%d")
 
 
@@ -67,7 +66,6 @@ def registar(tipo: str, url: str, q=None, ok=True):
             d["erros"] += 1
         if tipo == "buscas":
             d["plataformas"][p] += 1
-        # guarda só os últimos 30 dias
         for dia in sorted(_stats.keys())[:-30]:
             del _stats[dia]
     print(f"PEDIDO tipo={tipo} plataforma={p} q={q} ok={ok}")
@@ -78,7 +76,6 @@ def extrair(url: str):
         return ydl.extract_info(url, download=False)
 
 
-# ---------- Rotas ----------
 @app.get("/")
 def home():
     return {"status": "Servidor Mega Dados online!"}
@@ -128,23 +125,34 @@ def obter_video(url: str):
 
 
 @app.get("/download")
-def descarregar(url: str, q: int = 720):
+def descarregar(url: str, q: int = 720, formato: str = "mp4"):
     if q not in QUALIDADES:
         q = 720
-
-    formato = (
-        f"best[height<={q}][ext=mp4]/"
-        f"best[height<={q}]/"
-        f"best[ext=mp4]/best"
-    )
+    audio = formato == "mp3"
 
     pasta = tempfile.mkdtemp()
-    opcoes = {
-        'format': formato,
-        'quiet': True,
-        'noplaylist': True,
-        'outtmpl': os.path.join(pasta, 'video.%(ext)s'),
-    }
+    if audio:
+        opcoes = {
+            'format': 'bestaudio/best',
+            'quiet': True,
+            'noplaylist': True,
+            'outtmpl': os.path.join(pasta, 'video.%(ext)s'),
+            'ffmpeg_location': imageio_ffmpeg.get_ffmpeg_exe(),
+            'postprocessors': [{
+                'key': 'FFmpegExtractAudio',
+                'preferredcodec': 'mp3',
+                'preferredquality': '128',
+            }],
+        }
+    else:
+        opcoes = {
+            'format': (f"best[height<={q}][ext=mp4]/best[height<={q}]/"
+                       f"best[ext=mp4]/best"),
+            'quiet': True,
+            'noplaylist': True,
+            'outtmpl': os.path.join(pasta, 'video.%(ext)s'),
+        }
+
     try:
         with yt_dlp.YoutubeDL(opcoes) as ydl:
             info = ydl.extract_info(url, download=True)
@@ -152,11 +160,12 @@ def descarregar(url: str, q: int = 720):
         if not ficheiros:
             raise ValueError("ficheiro não foi criado")
         nome = re.sub(r'[^A-Za-z0-9_-]+', '_', info.get("title") or "video")[:60] or "video"
-        registar("downloads", url, q=q)
+        registar("downloads", url, q=("mp3" if audio else q))
+        ext = "mp3" if audio else "mp4"
         return FileResponse(
             ficheiros[0],
-            media_type="video/mp4",
-            filename=f"{nome}_{q}p.mp4",
+            media_type="audio/mpeg" if audio else "video/mp4",
+            filename=f"{nome}.{ext}",
             background=BackgroundTask(shutil.rmtree, pasta, ignore_errors=True),
         )
     except Exception as e:
